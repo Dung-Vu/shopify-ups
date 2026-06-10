@@ -269,6 +269,13 @@ async function fetchUpsRates(token, origin, destination, totalWeightKg, timeoutM
   }
 }
 
+// ─── Currencies that have no fractional units (no minor unit, no *100) ────
+// Shopify expects amounts in the currency's minor unit (e.g. USD cents).
+// Zero-decimal currencies (VND, JPY, KRW, ...) are already in their final form.
+const ZERO_DECIMAL_CURRENCIES = new Set([
+  "VND", "JPY", "KRW", "IDR", "CLP", "PYG", "UGX", "HUF", "TWD",
+]);
+
 // ─── UPS real rates → Shopify format ───────────────────────────────────────
 function formatUpsRates(ratedShipments) {
   const MARKUP = 1.05; // 5% safety margin to avoid losing money on shipping
@@ -277,11 +284,13 @@ function formatUpsRates(ratedShipments) {
     const name = UPS_SERVICE_NAMES[code] || `UPS Service ${code}`;
     const charges = parseFloat(shipment.TotalCharges?.MonetaryValue || "0");
     const currency = shipment.TotalCharges?.CurrencyCode || "USD";
-    const cents = Math.round(charges * MARKUP * 100);
+    // Convert to minor units. Zero-decimal currencies skip the ×100 step.
+    const minorMultiplier = ZERO_DECIMAL_CURRENCIES.has(currency) ? 1 : 100;
+    const totalInMinorUnits = Math.round(charges * MARKUP * minorMultiplier);
     return {
       service_name: name,
       service_code: `ups_${code}`,
-      total_price: String(cents),
+      total_price: String(totalInMinorUnits),
       currency,
       description: name,
       source: "ups-live",
