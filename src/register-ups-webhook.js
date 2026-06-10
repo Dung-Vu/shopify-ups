@@ -11,7 +11,7 @@ async function run() {
   }
 
   // Derive webhook URL from Carrier callback URL:
-  // e.g. https://api.ordinairevietnam.com/api/ups-rates -> https://api.ordinairevietnam.com/webhooks/orders-paid
+  // e.g. https://your-domain.example.com/api/ups-rates -> https://your-domain.example.com/webhooks/orders-paid
   let webhookAddress;
   try {
     const urlObj = new URL(callbackUrl);

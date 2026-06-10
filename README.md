@@ -1,114 +1,46 @@
-# Shopify + UPS Integration Service
+# Shopify ↔ UPS Integration
 
-An automated, containerized Node.js service that integrates Shopify with the UPS Shipping API.
+Containerized Node.js service that connects a Shopify store to the UPS Shipping API. When an order is paid, it auto-generates a UPS label, fulfils the order with the tracking number, and exposes a flat-rate carrier service at checkout.
 
-## Features
-- **Auto Label Generation**: Automatically generates a UPS PDF shipping label when a Shopify order is paid.
-- **Auto Fulfillment**: Fulfills the Shopify order dynamically with the UPS tracking number and tracking URL.
-- **Shopify Carrier Service**: Offers calculated UPS shipping rates dynamically at Shopify checkout.
-- **Dual Store Support**: Can dynamically process webhooks and orders from multiple Shopify stores.
-- **Dockerized & Self-Healing**: Includes an embedded Cloudflared tunnel client and runs continuously under Docker Desktop.
+## What it does
 
----
+- **Auto label** — On Shopify `orders/paid`, calls UPS Shipping API, saves the PDF to a mounted `./labels` folder.
+- **Auto fulfilment** — Pushes the UPS tracking number back to Shopify and notifies the customer.
+- **Carrier rates** — Returns 2 flat-rate shipping options at checkout (no upstream call to UPS, so checkout never blocks on UPS latency).
+- **Dual store** — Routes webhooks and orders by `X-Shopify-Shop-Domain`; each store keeps its own token and webhook secret.
+- **Self-hosted** — Runs as a single Node container + a Cloudflare Tunnel container; restarts automatically with Docker.
 
-## 📁 Repository Structure
-```text
-shopify-ups/
-├── src/
-│   ├── clients.js              # Shopify REST API clients
-│   ├── ups-label.js            # UPS OAuth2 & Shipping API wrappers
-│   ├── ups-server.js           # Express App (webhook and rate endpoints)
-│   ├── register-ups-webhook.js # Script to register the Shopify webhook
-│   └── register-ups-carrier.js # Script to register the Carrier Service
-├── labels/                     # Output directory where PDF labels are stored
-├── Dockerfile                  # Node.js Alpine container configuration
-├── docker-compose.yml          # App & Cloudflare tunnel orchestration
-├── .env.example                # Config template file
-├── test-webhook.ps1            # Local PowerShell script to test HMAC webhook
-└── README.md                   # This documentation
+## Stack
+
+- Node.js 22 (Alpine)
+- Express
+- Axios
+- UPS OAuth2 + Shipping API
+- Shopify Admin REST API (2024-07)
+- Cloudflare Tunnel
+- Docker Compose
+
+## Layout
+
+```
+src/
+  ups-server.js           Express app (webhook + carrier endpoints)
+  ups-label.js            UPS OAuth + ShipmentRequest builder + PDF save
+  clients.js              Shopify REST client factory
+  register-ups-webhook.js One-shot script to register the orders/paid webhook
+  register-ups-carrier.js One-shot script to register the carrier service
+docs/
+  huong-dan-van-hanh.md   Vietnamese ops guide (no tech jargon)
+  huong-dan-van-hanh.pdf  PDF version of the ops guide
+  how-it-works.md         Sequence diagrams of the three flows
 ```
 
----
+## Config
 
-## 🚀 Quick Start (Docker Deployment)
+All secrets and endpoints live in `.env` (see `.env.example`). No credentials are hardcoded. Shopify tokens, UPS client credentials, and the Cloudflare tunnel token are required to run; webhook signing secrets are filled in after running the registration scripts.
 
-### 1. Configure Environment Variables
-Copy the template configuration file:
-```powershell
-cp .env.example .env
-```
-Open `.env` and fill in your actual credentials:
-- **Shopify tokens**: Admin API access tokens for Store 1 and Store 2.
-- **UPS API credentials**: Client ID, Client Secret, and Account Number.
-- **Cloudflare Tunnel Token**: Your Zero Trust Tunnel token.
+## Docs
 
-### 2. Start the Application
-Build and run the services in detached mode:
-```powershell
-docker compose up -d --build
-```
-This starts two services:
-- **`app`**: The Node.js server running on port `3001` inside the container network, mapped to port **`3002`** on the host.
-- **`tunnel`**: The Cloudflare Tunnel agent that routes `api.ordinairevietnam.com` to `http://app:3001` internally.
-
-### 3. Register Shopify Webhook
-Run the one-time registration script inside the running container:
-```powershell
-docker compose exec app npm run ups:webhook:register
-```
-*Note: Make sure to copy the webhook signing secret from Shopify Admin (`Settings -> Notifications -> Webhooks -> ORDERS_PAID`) and add it to `STORE1_WEBHOOK_SECRET` in your `.env` file, then restart the app:*
-```powershell
-docker compose restart app
-```
-
-### 4. Register Carrier Service (Optional)
-If you wish to provide calculated shipping rates at checkout:
-```powershell
-docker compose exec app npm run ups:carrier:register
-```
-
----
-
-## 🧪 Verification & Testing
-
-### Health Check
-Verify the service is running locally:
-```powershell
-curl http://localhost:3002/health
-# Response: {"status":"ok","service":"shopify-ups-integration"}
-```
-
-Verify the service is accessible publicly via the tunnel:
-```powershell
-curl https://api.ordinairevietnam.com/health
-```
-
-### Local Webhook Test
-To test the full HMAC verification, token generation, and label download without making live Shopify changes:
-```powershell
-powershell -ExecutionPolicy Bypass -File .\test-webhook.ps1
-```
-Check the server logs to verify:
-```powershell
-docker compose logs -f app
-```
-You should see:
-1. Webhook payload signature successfully verified.
-2. UPS OAuth token successfully generated.
-3. Label generated and saved to [labels/](file:///c:/Users/Admin/Desktop/Bonario/shopify-ups/labels) folder on the host Windows machine.
-
----
-
-## 🪵 Maintenance & Troubleshooting
-
-- **Check Logs**:
-  ```powershell
-  docker compose logs -f app       # Node.js Server logs
-  docker compose logs -f tunnel    # Cloudflare Tunnel logs
-  ```
-- **Stop Services**:
-  ```powershell
-  docker compose down
-  ```
-- **Labels Volume Mount**:
-  Generated PDF labels are stored inside `./labels` in the project root directory. You can access and print them directly from Windows.
+- **Ops / non-technical** — `docs/huong-dan-van-hanh.md` (or the PDF). Day-to-day workflow for warehouse staff.
+- **Flows** — `docs/how-it-works.md`. Sequence diagrams of the three paths (paid → label, checkout rate, setup).
+- **Local webhook test** — `test-webhook.ps1`. Mocks a signed Shopify POST so you can exercise the full pipeline without a real order.

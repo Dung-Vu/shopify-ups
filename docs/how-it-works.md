@@ -15,7 +15,7 @@ Tài liệu này mô tả bằng hình ảnh, không dùng thuật ngữ chuyên
               ▼                                  ▼
 ┌──────────────────────────┐         ┌──────────────────────────┐
 │  Sàn bán hàng            │         │  Sàn bán hàng            │
-│  (Ordinaire Vietnam)     │         │  (Ordinaire Vietnam)     │
+│  (Example Store)         │         │  (Example Store)         │
 │                          │         │                          │
 │  - Cửa hàng chính        │         │  - Cửa hàng chính        │
 │  - Cửa hàng phụ          │         │  - Cửa hàng phụ          │
