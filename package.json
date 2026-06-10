@@ -1,0 +1,20 @@
+{
+  "name": "shopify-ups-integration",
+  "version": "1.0.0",
+  "description": "Shopify and UPS integration to automatically generate shipping labels and fulfill orders",
+  "main": "src/ups-server.js",
+  "scripts": {
+    "start": "node src/ups-server.js",
+    "ups:webhook:register": "node src/register-ups-webhook.js",
+    "ups:carrier:register": "node src/register-ups-carrier.js"
+  },
+  "dependencies": {
+    "axios": "^1.7.2",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "private": true
+}

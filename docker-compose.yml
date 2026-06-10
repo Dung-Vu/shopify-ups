@@ -1,0 +1,21 @@
+services:
+  app:
+    build: .
+    container_name: shopify-ups-app
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "3002:3001"
+    volumes:
+      - ./labels:/app/labels
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: shopify-ups-tunnel
+    restart: unless-stopped
+    depends_on:
+      - app
+    env_file:
+      - .env
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
