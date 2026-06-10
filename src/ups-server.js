@@ -129,12 +129,174 @@ async function processOrderFulfillment(order, shopDomain) {
   }
 }
 
+// ─── UPS Service code → human-readable name ─────────────────────────────────
+const UPS_SERVICE_NAMES = {
+  "01": "UPS Next Day Air",
+  "02": "UPS 2nd Day Air",
+  "03": "UPS Ground",
+  "07": "UPS Worldwide Express",
+  "08": "UPS Worldwide Expedited",
+  "11": "UPS Standard",
+  "12": "UPS 3 Day Select",
+  "13": "UPS Next Day Air Saver",
+  "14": "UPS Next Day Air Early",
+  "54": "UPS Worldwide Express Plus",
+  "59": "UPS 2nd Day Air A.M.",
+  "65": "UPS Worldwide Saver",
+  "82": "UPS Today Standard",
+  "96": "UPS Worldwide Express Freight",
+};
+
+// ─── Internal fallback rate table ──────────────────────────────────────────
+function calculateFallbackRates(destination, totalWeightKg, currency) {
+  const isDomestic = destination.country === "VN";
+  const rates = [];
+
+  if (isDomestic) {
+    rates.push({
+      service_name: "UPS Standard Domestic",
+      service_code: "UPS-STD-DOM",
+      total_price: Math.round((currency === "VND" ? 35000 : 1.5) + totalWeightKg * (currency === "VND" ? 5000 : 0.2)).toString(),
+      description: "Standard domestic courier shipping (3-5 business days)",
+      currency: currency,
+      source: "fallback",
+    });
+    rates.push({
+      service_name: "UPS Express Domestic",
+      service_code: "UPS-EXP-DOM",
+      total_price: Math.round((currency === "VND" ? 75000 : 3.2) + totalWeightKg * (currency === "VND" ? 10000 : 0.4)).toString(),
+      description: "Fast domestic courier shipping (1-2 business days)",
+      currency: currency,
+      source: "fallback",
+    });
+  } else {
+    rates.push({
+      service_name: "UPS Standard International",
+      service_code: "UPS-STD-INT",
+      total_price: Math.round((currency === "VND" ? 600000 : 25.0) + totalWeightKg * (currency === "VND" ? 120000 : 5.0)).toString(),
+      description: "UPS Standard international shipping (5-9 business days)",
+      currency: currency,
+      source: "fallback",
+    });
+    rates.push({
+      service_name: "UPS Worldwide Express Saver",
+      service_code: "UPS-SAV-INT",
+      total_price: Math.round((currency === "VND" ? 1100000 : 45.0) + totalWeightKg * (currency === "VND" ? 120000 : 5.0) * 1.2).toString(),
+      description: "UPS Worldwide Express Saver (3-5 business days)",
+      currency: currency,
+      source: "fallback",
+    });
+  }
+  return rates;
+}
+
+// ─── UPS API OAuth token ──────────────────────────────────────────────────
+async function getUpsAccessToken() {
+  const auth = Buffer.from(`${process.env.UPS_CLIENT_ID}:${process.env.UPS_CLIENT_SECRET}`).toString("base64");
+  const res = await fetch("https://onlinetools.ups.com/security/v1/oauth/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Authorization: `Basic ${auth}` },
+    body: "grant_type=client_credentials",
+  });
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(`UPS token error: ${res.status} ${err}`);
+  }
+  const data = await res.json();
+  return data.access_token;
+}
+
+// ─── Call UPS Rating API (with timeout) ───────────────────────────────────
+async function fetchUpsRates(token, origin, destination, totalWeightKg, timeoutMs = 2500) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const body = {
+      RateRequest: {
+        Request: { RequestOption: "Shop" },
+        Shipment: {
+          Shipper: {
+            ShipperNumber: process.env.UPS_ACCOUNT_NUMBER,
+            Address: {
+              PostalCode: origin.postal_code || "",
+              CountryCode: origin.country_code || origin.country || "VN",
+            },
+          },
+          ShipTo: {
+            Address: {
+              PostalCode: destination.postal_code || "",
+              CountryCode: destination.country_code || destination.country || "VN",
+              ResidentialAddressIndicator: "",
+            },
+          },
+          ShipFrom: {
+            Address: {
+              PostalCode: origin.postal_code || "",
+              CountryCode: origin.country_code || origin.country || "VN",
+            },
+          },
+          Service: { Code: "65" },
+          Package: [{
+            PackagingType: { Code: "02" },
+            PackageWeight: { UnitOfMeasurement: { Code: "KGS" }, Weight: String(Math.max(totalWeightKg, 0.1).toFixed(2)) },
+          }],
+        },
+      },
+    };
+
+    const res = await fetch("https://onlinetools.ups.com/api/rating/v2205/Shop", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        transId: `shopify-${Date.now()}`,
+        transactionSrc: "shopify-ups-integration",
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      const err = await res.text();
+      throw new Error(`UPS Rating error: ${res.status} ${err}`);
+    }
+
+    const data = await res.json();
+    return data.RateResponse?.RatedShipment || [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// ─── UPS real rates → Shopify format ───────────────────────────────────────
+function formatUpsRates(ratedShipments) {
+  const MARKUP = 1.05; // 5% safety margin to avoid losing money on shipping
+  return ratedShipments.map((shipment) => {
+    const code = shipment.Service?.Code;
+    const name = UPS_SERVICE_NAMES[code] || `UPS Service ${code}`;
+    const charges = parseFloat(shipment.TotalCharges?.MonetaryValue || "0");
+    const currency = shipment.TotalCharges?.CurrencyCode || "USD";
+    const cents = Math.round(charges * MARKUP * 100);
+    return {
+      service_name: name,
+      service_code: `ups_${code}`,
+      total_price: String(cents),
+      currency,
+      description: name,
+      source: "ups-live",
+    };
+  });
+}
+
 /**
  * Shopify Carrier Service Rate Calculation Callback
- * Called by Shopify at checkout to retrieve shipping rates
+ * Strategy: Try UPS API first (2.5s timeout) → fallback to internal table
  */
-app.post("/api/ups-rates", (req, res) => {
+app.post("/api/ups-rates", async (req, res) => {
+  const startTime = Date.now();
   console.log("[Carrier Rates] Request received for checkout rating");
+
   const payload = req.body;
   const rateRequest = payload.rate;
 
@@ -142,65 +304,34 @@ app.post("/api/ups-rates", (req, res) => {
     return res.status(400).json({ error: "Invalid carrier rate request payload" });
   }
 
-  const destination = rateRequest.destination;
+  const { origin, destination } = rateRequest;
   const items = rateRequest.items || [];
-  
-  // Calculate total weight in kg
+  const currency = rateRequest.currency || "VND";
+
   let totalWeightKg = items.reduce((sum, item) => sum + ((item.grams || 0) * item.quantity), 0) / 1000;
   if (totalWeightKg <= 0) totalWeightKg = 1.0;
 
-  // Simple, robust fallback shipping rates calculation
-  // (Provides instant checkout shipping rates even if UPS API is down)
-  const isDomestic = destination.country === "VN";
-  const currency = rateRequest.currency || "VND";
+  // ═══ Try UPS API first (with timeout) ═══
+  try {
+    console.log(`[Carrier Rates] Trying UPS API: ${origin?.country_code || "VN"} → ${destination?.country_code || "?"}, ${totalWeightKg.toFixed(2)}kg`);
+    const token = await getUpsAccessToken();
+    const ratedShipments = await fetchUpsRates(token, origin, destination, totalWeightKg, 2500);
 
-  let rates = [];
-
-  if (isDomestic) {
-    // Domestic rates (VN)
-    const basePrice = currency === "VND" ? 35000 : 1.5;
-    const expressPrice = currency === "VND" ? 75000 : 3.2;
-
-    rates.push({
-      service_name: "UPS Standard Domestic",
-      service_code: "UPS-STD-DOM",
-      total_price: Math.round(basePrice + (totalWeightKg * (currency === "VND" ? 5000 : 0.2))).toString(),
-      description: "Standard domestic courier shipping (3-5 business days)",
-      currency: currency
-    });
-    rates.push({
-      service_name: "UPS Express Domestic",
-      service_code: "UPS-EXP-DOM",
-      total_price: Math.round(expressPrice + (totalWeightKg * (currency === "VND" ? 10000 : 0.4))).toString(),
-      description: "Fast domestic courier shipping (1-2 business days)",
-      currency: currency
-    });
-  } else {
-    // International rates
-    // Base standard shipping to US/Global is around $25 USD / 600,000 VND
-    const basePrice = currency === "VND" ? 600000 : 25.0;
-    const expressPrice = currency === "VND" ? 1100000 : 45.0;
-    const addPricePerKg = currency === "VND" ? 120000 : 5.0;
-
-    rates.push({
-      service_name: "UPS Standard International",
-      service_code: "UPS-STD-INT",
-      total_price: Math.round(basePrice + (totalWeightKg * addPricePerKg)).toString(),
-      description: "UPS Standard international shipping (5-9 business days)",
-      currency: currency
-    });
-    rates.push({
-      service_name: "UPS Worldwide Express Saver",
-      service_code: "UPS-SAV-INT",
-      total_price: Math.round(expressPrice + (totalWeightKg * addPricePerKg * 1.2)).toString(),
-      description: "UPS Worldwide Express Saver (3-5 business days)",
-      currency: currency
-    });
+    if (ratedShipments.length > 0) {
+      const rates = formatUpsRates(ratedShipments);
+      const elapsed = Date.now() - startTime;
+      console.log(`[Carrier Rates] ✓ UPS live rates: ${rates.length} options in ${elapsed}ms`);
+      return res.json({ rates });
+    }
+  } catch (err) {
+    console.warn(`[Carrier Rates] UPS API failed (${err.message}) — using fallback table`);
   }
 
-  console.log(`[Carrier Rates] Calculated ${rates.length} rates for destination ${destination.country}. Total weight: ${totalWeightKg.toFixed(2)}kg`);
-
-  res.status(200).json({ rates });
+  // ═══ Fallback: internal pricing table ═══
+  const rates = calculateFallbackRates(destination, totalWeightKg, currency);
+  const elapsed = Date.now() - startTime;
+  console.log(`[Carrier Rates] ⚠ Fallback rates: ${rates.length} options in ${elapsed}ms`);
+  return res.json({ rates });
 });
 
 // Start the Express server
